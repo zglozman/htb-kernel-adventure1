@@ -506,14 +506,14 @@ footer {
 
   <div class="eyebrow">HTB / kernel1 &middot; writeup</div>
   <h1 class="title">Racing the Hash</h1>
-  <p class="lede">kernel1 is the hardest box I've finished. Buried near the end of it is a small, dumb, four-byte hash gate &mdash; and the fastest way through it turned out to have nothing to do with how fast it can hash.</p>
+  <p class="lede">kernel1 took me way longer than I want to admit, and I got a lot of it wrong on the way &mdash; wrong pointer offsets, signed-vs-unsigned mismatches, the usual ways a decompiler dump lies to you if you're tired enough. Near the end of it sits one small, dumb, four-byte hash gate. It's the one part of this box I can actually show my work on without also showing you three hours of me being wrong about a struct layout. The fastest way through it turned out to have nothing to do with how fast anything could hash.</p>
 
   <div class="signal" aria-hidden="true">
     <svg viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M0 10 L10 10 L14 3 L18 17 L22 10 L40 10 L44 15 L48 5 L52 10 L70 10 L74 2 L78 18 L82 12 L86 10 L110 10 L114 6 L118 14 L122 10 L150 10 L154 16 L158 4 L162 10 L190 10 L194 9 L198 11 L202 10 L230 10 L234 3 L238 17 L242 10 L270 10 L274 13 L278 7 L282 10 L300 10" /></svg>
   </div>
 
   <h2><span class="num">01</span>The gate</h2>
-  <p>Sitting alongside the kernel exploit is a tiny, unassuming checker binary. It reads four bytes from stdin, runs them through a hand-rolled hash, and compares the result against a constant baked into the binary at compile time:</p>
+  <p>Sitting alongside the kernel exploit is a tiny, unassuming checker binary. Compared to everything else in this box, it's almost polite: it reads four bytes from stdin, runs them through a hand-rolled hash, and compares the result against a constant baked into the binary at compile time.</p>
 
   <div class="panel">
     <div class="panel-head">
@@ -539,12 +539,12 @@ footer {
     <div class="out">$ objdump -d ./hash | grep cmp<br>&nbsp;&nbsp;cmp&nbsp;&nbsp;rax,<span class="num hex">0x3319f75</span> <span class="tok-cm">; the constant is real, straight out of the binary &mdash; not a placeholder</span></div>
   </div>
 
-  <p>Four input bytes means a 32-bit search space: 4,294,967,296 candidates. Small enough to brute-force outright, which made it the perfect excuse to actually measure the three ways people reach for when a hash needs cracking, instead of assuming.</p>
+  <p>Four input bytes means a 32-bit search space: 4,294,967,296 candidates. Small enough to brute-force outright. After days of getting the actual kernel exploit wrong in increasingly humbling ways, a problem I could just <em>throw compute at</em> instead of thinking my way through felt like a vacation. So instead of picking whichever method got me the flag fastest and moving on, I made myself actually measure the three ways people reach for when a hash needs cracking.</p>
 
   <h2><span class="num">02</span>Three ways in</h2>
 
   <h3>Brute force, in C</h3>
-  <p>The obvious move: try every 32-bit value, hash it the same way the checker does, stop when it matches.</p>
+  <p>The obvious move, and the one I trust most precisely because there's so little to get wrong: try every 32-bit value, hash it the same way the checker does, stop when it matches.</p>
 
   <div class="panel">
     <div class="panel-head"><span class="panel-title">brute.c</span><div class="panel-dots"><span></span><span></span><span></span></div></div>
@@ -573,10 +573,10 @@ footer {
     <span class="tok-kw">return</span> r</code></pre>
     <div class="out">$ python3 brute.py 3000000<br>scanned 3,000,000 candidates in <span class="num">13.17s</span> (<span class="num">227,797</span>/s)<br>extrapolated full sweep: <span class="num">~314 min</span> <span class="tok-cm">(measured rate, not run to completion)</span></div>
   </div>
-  <p>3,000,000 candidates &mdash; about 0.07% of the space &mdash; was enough to clock a stable rate. At ~228K hashes/sec, the full sweep would run somewhere north of five hours. I didn't let it finish; there was no reason to.</p>
+  <p>3,000,000 candidates &mdash; about 0.07% of the space &mdash; was enough to clock a stable rate. At ~228K hashes/sec, the full sweep would run somewhere north of five hours. I let it run just long enough to be sure of the number, then killed it. Life's too short, and so was my patience by that point in the box.</p>
 
   <h3>Symbolic execution, with angr</h3>
-  <p>The third approach doesn't touch the hash function at all. Instead of asking <em>"what input produces this hash,"</em> it asks the binary directly: <em>"what stdin makes you print <span class="inline-code">Flag</span>?"</em></p>
+  <p>The third approach is the one I almost skipped, mostly out of stubbornness &mdash; I'd already gotten the hash "working" twice by then and didn't love the idea of a tool proving me wrong a third way. It doesn't touch the hash function at all. Instead of asking <em>"what input produces this hash,"</em> it asks the binary directly: <em>"what stdin makes you print <span class="inline-code">Flag</span>?"</em></p>
   <div class="panel">
     <div class="panel-head"><span class="panel-title">solve.py</span><div class="panel-dots"><span></span><span></span><span></span></div></div>
     <pre><code>project = angr.Project(<span class="tok-str">"./hash"</span>, load_options={<span class="tok-str">'auto_load_libs'</span>: <span class="tok-kw">False</span>})
@@ -592,13 +592,14 @@ simulation.explore(
   <p>angr walks the actual instructions the binary executes, turns the byte-by-byte hash loop into a set of constraints over four symbolic bytes, and hands the whole thing to an SMT solver. It doesn't enumerate 4 billion candidates &mdash; it reasons about the one path that reaches <span class="inline-code">puts("Flag")</span> and asks Z3 for an input satisfying it. Eight seconds, and it agrees with the brute force.</p>
 
   <div class="callout">
-    <span class="callout-label">The bug I shipped twice</span>
-    <p>Porting a four-line hash function from a decompiler dump should be the safe part. It wasn't. The original operates on a plain <span class="inline-code">char</span> &mdash; signed, on x86-64 Linux &mdash; so any byte &ge; 0x80 sign-extends to a negative value before it's folded into the accumulator. My first C port and my first Python port both defaulted to unsigned bytes:</p>
+    <span class="callout-label">The bug I shipped twice (and not the first pointer mistake this box got out of me)</span>
+    <p>Porting a four-line hash function from a decompiler dump should be the safe part. It wasn't. The original operates on a plain <span class="inline-code">char</span> &mdash; signed, on x86-64 Linux &mdash; so any byte &ge; 0x80 sign-extends to a negative value before it's folded into the accumulator. My first C port and my first Python port <em>both</em> defaulted to unsigned bytes, independently, without me noticing either time:</p>
     <div class="diff">
 <span class="rm">- tmp = (r + (unsigned char)buf[i]) * 0x401;</span><br>
 <span class="add">+ tmp = (r + buf[i]) * 0x401;             // buf[i] is `char` &mdash; let it sign-extend</span>
     </div>
-    <p>Both versions compiled clean, ran fine, and produced <em>plausible, self-consistent, wrong</em> hashes &mdash; a full 4-billion-candidate sweep that would never find the real preimages, because it wasn't computing the real hash. The multithreaded C brute force actually caught it first: it disagreed with the single-threaded run on the exact matches found, which is what a correctness bug in a "just split the loop" refactor is supposed to look like, but rarely does this cleanly. angr never has this problem &mdash; it executes the compiled bytes, not my re-typed understanding of them.</p>
+    <p>Both versions compiled clean, ran fine, and produced <em>plausible, self-consistent, wrong</em> hashes &mdash; a full 4-billion-candidate sweep that would never find the real preimages, because it wasn't computing the real hash. Nothing crashes on this bug. Nothing warns you. You just get a confident, silent wrong answer, which is somehow worse than a crash because a crash at least tells you to go look. The multithreaded C brute force is what actually caught it: it disagreed with the single-threaded run on the exact matches found, which is what a correctness bug hiding inside a "just split the loop" refactor is supposed to look like, but rarely does this cleanly.</p>
+    <p>I'd like to say this was a one-off, but it wasn't even the first pointer-arithmetic mistake this box pulled out of me. Reversing <span class="inline-code">mysu.ko</span> earlier &mdash; the actual kernel exploit this hash gate sits next to &mdash; my first pass at the driver's hash call had it reading from <span class="inline-code">buf + 1</span> instead of <span class="inline-code">buf + 4</span>. One digit off, and it would have quietly hashed three bytes of the uid field along with garbage instead of the four bytes it was supposed to check, and I wouldn't have known until nothing worked and I had no idea why. Different offset, same shape of mistake: a decompiler or a disassembly listing hands you something that <em>looks</em> like a clean pointer expression, and your brain fills in "this is obviously right" faster than it checks. angr never has this problem, in either form &mdash; it executes the compiled bytes, not my re-typed understanding of them.</p>
   </div>
 
   <h2><span class="num">03</span>The race</h2>
@@ -669,7 +670,7 @@ simulation.explore(
   <p style="font-size:0.85rem; color:var(--ink-3)">&dagger; extrapolated from a measured 227,797 hashes/sec over a 3,000,000-candidate sample.</p>
 
   <h2><span class="num">04</span>What actually made the difference</h2>
-  <p>Raw hash-rate explains most of the chart: C is roughly 150&times; faster than an interpreted Python loop doing the identical arithmetic, because every <span class="inline-code">+</span>, <span class="inline-code">*</span>, <span class="inline-code">^</span>, and <span class="inline-code">&gt;&gt;</span> in CPython pays for bytecode dispatch, a dynamic type check, and a heap-allocated int object instead of costing one instruction on real silicon. Threading the C version buys another ~2&times; &mdash; less than the 4&times; the core count promises, because this hash is small and branchy enough that four threads spend some of their time contending rather than computing.</p>
+  <p>Raw hash-rate explains most of the chart, and none of it is surprising if you've felt it before: C is roughly 150&times; faster than an interpreted Python loop doing the identical arithmetic, because every <span class="inline-code">+</span>, <span class="inline-code">*</span>, <span class="inline-code">^</span>, and <span class="inline-code">&gt;&gt;</span> in CPython pays for bytecode dispatch, a dynamic type check, and a heap-allocated int object instead of costing one instruction on real silicon. Threading the C version buys another ~2&times; &mdash; less than the 4&times; the core count promises, because this hash is small and branchy enough that four threads spend some of their time contending rather than computing.</p>
 
   <h3>Why angr wins architecturally, not just numerically</h3>
   <p>angr isn't a faster hasher &mdash; it never hashes at all. Two things about <span class="inline-code">./hash</span> conspire to make it the wrong problem to brute-force:</p>
@@ -747,14 +748,14 @@ simulation.explore(
 
   <p>That's the actual mechanism, not just a speed difference: brute force is O(2&#8319;) enumeration with zero information reuse between tries. Symbolic execution only wins this decisively because <span class="inline-code">./hash</span> has no data-dependent branching inside the hash loop itself &mdash; the only branch in the whole binary is the final comparison. angr never has to fork on the input, so all of the work lands on Z3, and Z3 treats simple arithmetic like this as a constraint-propagation problem rather than a guessing game. Give the checker real byte-by-byte branching instead of straight-line arithmetic, and angr would start forking on every one of those branches too &mdash; at which point the advantage shrinks, and can even reverse.</p>
 
-  <p>But the number that actually decided which method I'd reach for next time isn't in that table: it's zero, the number of hash-function bugs angr had to avoid, because it never had one to get right. Both of my brute forces shipped the same signed-char mistake independently. angr doesn't reimplement anything &mdash; it reasons about the bytes the CPU actually runs. For a hash this simple, brute force in C is still the pragmatic choice: fastest wall-clock, trivial to verify, and it enumerates <em>every</em> preimage instead of stopping at the first one a solver happens to find. But the moment the check is more convoluted, obfuscated, or simply not worth re-deriving by hand, the fastest path to an answer is the one that never asks you to be right about the algorithm in the first place.</p>
+  <p>But the number that actually decided which method I'd reach for next time isn't in that table: it's zero, the number of hash-function bugs angr had to avoid, because it never had one to get right. Both of my brute forces shipped the same signed-char mistake independently, and I'd already gotten a pointer offset wrong once earlier in this exact box. angr doesn't reimplement anything &mdash; it reasons about the bytes the CPU actually runs, which is a nice way of saying it doesn't get tired at 2am and mistype a struct offset. For a hash this simple, brute force in C is still the pragmatic choice: fastest wall-clock, trivial to verify, and it enumerates <em>every</em> preimage instead of stopping at the first one a solver happens to find. But the moment the check is more convoluted, obfuscated, or simply not worth re-deriving by hand &mdash; and after this box, I'm inclined to assume I'll get it wrong at least once &mdash; the fastest path to an answer is the one that never asks you to be right about the algorithm in the first place.</p>
 
   <div class="signal" aria-hidden="true">
     <svg viewBox="0 0 300 20" preserveAspectRatio="none"><path d="M0 10 L10 10 L14 3 L18 17 L22 10 L40 10 L44 15 L48 5 L52 10 L70 10 L74 2 L78 18 L82 12 L86 10 L110 10 L114 6 L118 14 L122 10 L150 10 L154 16 L158 4 L162 10 L190 10 L194 9 L198 11 L202 10 L230 10 L234 3 L238 17 L242 10 L270 10 L274 13 L278 7 L282 10 L300 10" /></svg>
   </div>
 
   <footer>
-    kernel1 &middot; HackTheBox &middot; all timings measured on a 4-vCPU box, gcc 15.3.0 &minus;O2, CPython 3.14.6 (brute force) and 3.12.9 / angr 9.3.2 (symbolic execution).
+    kernel1 &middot; HackTheBox &middot; the hardest box I've finished, and I'm still not entirely sure I'd pass a pop quiz on my own exploit. All timings measured on a 4-vCPU box, gcc 15.3.0 &minus;O2, CPython 3.14.6 (brute force) and 3.12.9 / angr 9.3.2 (symbolic execution).
   </footer>
 </div>
 
