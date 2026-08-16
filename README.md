@@ -12,7 +12,45 @@ The actual bug: `dev_write()` never caches the requested uid in a local variable
 
 ```
 run.sh          # qemu-system-x86_64 boot line for the challenge's initramfs kernel
+poc.py          # end-to-end proof-of-concept: boots the kernel, runs the race, proves uid 1000 -> 0
 ```
+
+### Running it end-to-end
+
+`poc.py` boots the actual challenge kernel in QEMU, logs in as uid 1000, runs `exploit`, waits for
+the race to land, and checks `id` before and after to prove the privesc actually happened. It does
+**not** print the flag's contents — only its size, as evidence root was reached:
+
+```
+[*] booting the challenge kernel...
+[*] shell is interactive
+[*] before: uid=1000(user) gid=1000(user) groups=1000(user)
+[*] racing /dev/mysu...
+[+] System pwned!
+[+] after:  uid=0(root) gid=0(root) groups=1000(user)
+[+] read /flag as root: 23 bytes
+[*] guest powered off cleanly
+```
+
+This repo doesn't ship the challenge's `bzImage` or `rootfs2.cpio` (see below), so to run it yourself:
+
+```bash
+pip install pexpect
+
+# 1. Get the original challenge kernel + initramfs (not included here).
+# 2. Make sure the initramfs has `exploit` (built from exploit.c) and `mysu.ko`
+#    sitting at its root, exactly as the box shipped them — that's what
+#    /init insmod's and what the uid-1000 shell finds on login.
+# 3. Run it:
+python3 exploit/poc.py --bzimage /path/to/bzImage --initrd /path/to/rootfs2.cpio
+```
+
+Synchronization with the guest shell is done with shell-arithmetic markers (`echo $((a+b))`) rather
+than a naive prompt regex — QEMU's SeaBIOS/iPXE boot banner can contain stray `/`, `#`, or `$`
+characters that a plain prompt match will trigger on before the real shell has even started, and a
+literal text marker gets falsely matched against the terminal echoing back its own typed input. An
+arithmetic marker's printed result never appears in the command that produced it, so it can only
+match the real output.
 
 ## `hash-race/` — three ways to crack a hash
 
